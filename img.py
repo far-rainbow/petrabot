@@ -1,5 +1,6 @@
 ''' img lib class '''
 import io
+import os
 import sys
 import time
 import asyncio
@@ -9,7 +10,7 @@ import random
 import textwrap
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageColor
 import numpy
-import cv2
+import ffmpeg
 import audio
 import concurrent.futures
 
@@ -114,6 +115,13 @@ class Img():
         img_rgb = img_byte_array.getvalue()
         return img_rgb
 
+    @staticmethod
+    def _frame_bytes(img):
+        ''' convert an Image (or numpy array) into raw RGB bytes for ffmpeg '''
+        if hasattr(img, 'convert'):
+            img = img.convert('RGB')
+        return numpy.asarray(img, dtype=numpy.uint8).tobytes()
+
     async def _get_random_image(self):
         '''
         choose random Image object from all the banks
@@ -152,7 +160,6 @@ class Img():
         :param stroke_color: stroke color (R, G, B) or ImageColor.colormap key
         :returns: Image object
         '''
-        print(f'{bounce_k=}')
         if img_rgb.bankname == 'main':
             imgbankname = 'main'
             if bg_blur is None:
@@ -177,7 +184,7 @@ class Img():
                                            color=self.TEXT_COLOR_FULL_TRANSPARENT)
             draw_splash_shadow = ImageDraw.Draw(text_splash_shadow)
             line = self.TEXT_BANKNAME[imgbankname]
-            font_width, font_height = self.font_splash.getsize(line)
+            nnn1, nnn2, font_width, font_height = self.font_splash.getbbox(line)
             draw_splash_shadow.text(
                 (self.SQUARE_MAX_WIDTH - font_width - self.W_OFFSET + self.W_SPLASH_OFFSET_SHADOW,
                  self.SQUARE_MAX_HEIGHT - font_height - self.W_OFFSET + self.H_SPLASH_OFFSET_SHADOW),
@@ -205,13 +212,13 @@ class Img():
         v_position = self.TEXT_START_V_POS
         for line in text_lines:
             font_line = self.font
-            font_width, font_height = font_line.getsize(line)
+            nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
             if font_width > self.SQUARE_MAX_WIDTH - self.W_OFFSET_SHADOW:
                 font_line = self.font_fallback_1
-                font_width, font_height = font_line.getsize(line)
+                nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
             if font_width > self.SQUARE_MAX_WIDTH - self.W_OFFSET_SHADOW:
                 font_line = self.font_fallback_2
-                font_width, font_height = font_line.getsize(line)
+                nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
             # draw text line shadow
             draw_shadow.text((self.W_OFFSET_SHADOW, v_position+self.H_OFFSET_SHADOW),
                              line, fill=self.TEXT_SHADOW_COLOR,
@@ -236,12 +243,10 @@ class Img():
         post_width, post_height = (0, 0)
         if bounce:
                 pre_width, pre_height = text_rgb.size
-                print(f'Pre-zoom {pre_width} / {pre_height}')
                 text_rgb = text_rgb.resize((int(pre_width*bounce_k),
                                 int(pre_height*bounce_k)),
                                 Image.LANCZOS)
                 post_width, post_height = text_rgb.size
-                print(f'Post-zoom {post_width} / {post_height}')
         img_rgb.paste(text_rgb, (-(post_width-pre_width)//2,
                                  h_center - (post_height-pre_height)//2),
                                  text_rgb)
@@ -283,7 +288,7 @@ class Img():
                                            color=self.TEXT_COLOR_FULL_TRANSPARENT)
             draw_splash_shadow = ImageDraw.Draw(text_splash_shadow)
             line = self.TEXT_BANKNAME[imgbankname]
-            font_width, font_height = self.font_splash.getsize(line)
+            nnn1, nnn2, font_width, font_height = self.font_splash.getbbox(line)
             draw_splash_shadow.text(
                 (self.SQUARE_MAX_WIDTH - font_width - self.W_OFFSET + self.W_SPLASH_OFFSET_SHADOW,
                  self.SQUARE_MAX_HEIGHT - font_height - self.W_OFFSET + self.H_SPLASH_OFFSET_SHADOW),
@@ -329,31 +334,31 @@ class Img():
         for line in text_lines:
             font_line = self.font
             if '\n' in line:
-                font_width, font_height = font_line.getsize(line)
+                nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
                 font_height = font_height*2
             else:
-                font_width, font_height = font_line.getsize(line)
+                nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
             if font_width > self.SQUARE_MAX_WIDTH - W_OFFSET_SHADOW:
                 font_line = self.font_fallback_1
                 if '\n' in line:
-                    font_width, font_height = font_line.getsize(line)
+                    nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
                     font_height = font_height*2
                 else:
-                    font_width, font_height = font_line.getsize(line)
+                    nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
             if font_width > self.SQUARE_MAX_WIDTH - W_OFFSET_SHADOW:
                 font_line = self.font_fallback_2
                 if '\n' in line:
-                    font_width, font_height = font_line.getsize(line)
+                    nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
                     font_height = font_height*2
                 else:
-                    font_width, font_height = font_line.getsize(line)
+                    nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
             if font_width > self.SQUARE_MAX_WIDTH - W_OFFSET_SHADOW:
                 font_line = self.font_fallback_3
                 if '\n' in line:
-                    font_width, font_height = font_line.getsize(line)
+                    nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
                     font_height = font_height*3
                 else:
-                    font_width, font_height = font_line.getsize(line)
+                    nnn1, nnn2, font_width, font_height = font_line.getbbox(line)
             # draw text line shadow
             draw_shadow.text((W_OFFSET_SHADOW, v_position+H_OFFSET_SHADOW),
                              line, fill=self.TEXT_SHADOW_COLOR,
@@ -390,63 +395,132 @@ class Img():
         :returns: video file -- random background with text and audio
         '''
         # one frame delta for each frame to reach full blur at the end of the range
-        # TODO: zero blur 
-        blur_coef = frames_num/blur_max
+        # TODO: zero blur
+        if frames_num < 1:
+            raise ValueError('frames_num must be >= 1')
+        if framerate <= 0:
+            raise ValueError('framerate must be > 0')
+        if repeats < 1:
+            raise ValueError('repeats must be >= 1')
+        bg_blur_step = blur_max / (2 * frames_num) if blur_max else 0
+        shadow_blur_step = blur_max / frames_num if blur_max else 0
         # get random background
         img_rgb = await self._get_random_image()
         # tmp file name
         videofile_random_name = hashlib.md5(str(random.randrange(100000000,999999999)).encode('utf-8'))
         videofile_random_name = videofile_random_name.hexdigest()+f"{time.time()}.mp4"
         # full tmp file path
-        tmp_video_name = self.VIDEO_PATH+videofile_random_name
+        tmp_video_name = self.VIDEO_PATH+'ffmpeg_'+videofile_random_name
+        cycle_video_name = self.VIDEO_PATH+'cycle_'+videofile_random_name
         images = [None] * frames_num
-        frame_chunks = self.chunklist([*range(frames_num)],THREADNUM)
-        for frameblock in frame_chunks:
-            # info log
-            # TODO: print thread/user info
-            print(f'Frames {frameblock} queued for render')
-            # change color every N-th frame if rainbow stroke is ON
-            # TODO: N-th frame delay, now it us every frame color change (too fast)
-            if rainbow:
-                stroke_color = random.choice(list(ImageColor.colormap.values()))
-            else:
-                stroke_color = self.TEXT_STROKE_COLOR
-            # render frames
-            with concurrent.futures.ThreadPoolExecutor(max_workers=THREADNUM) as pool:
-                # why numpy but custom simple equation? coz there is a much numpy tasks in future versions...
-                frame_k = numpy.linspace(1,bounce_k,frames_num)
-                future_to_image = {pool.submit(self.get_image_with_text,
-                                               text,
-                                               img_rgb,
-                                               splash=splash,
-                                               bg_blur=frame//(blur_coef*2),
-                                               shadow_blur=frame//blur_coef,
-                                               stroke_color=stroke_color,
-                                               bounce=bounce,
-                                               bounce_k = frame_k[frame]): frame for frame in frameblock}
+        workers = max(1, min(int(THREADNUM or 1), frames_num))
+        frame_k = numpy.linspace(1, bounce_k, frames_num)
+        # Render each frame only once. The bounce cycle (reverse + forward) is
+        # encoded once below and then looped by ffmpeg: for the default
+        # repeats=30 this avoids piping ~1800 raw frames and re-encoding them.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for frameblock in self.chunklist([*range(frames_num)], workers):
+                # info log
+                # TODO: print thread/user info
+                print(f'Frames {frameblock} queued for render')
+                # change color every N-th frame if rainbow stroke is ON
+                # TODO: N-th frame delay, now it us every frame color change (too fast)
+                if rainbow:
+                    stroke_color = random.choice(list(ImageColor.colormap.values()))
+                else:
+                    stroke_color = self.TEXT_STROKE_COLOR
+                future_to_image = {
+                    pool.submit(self.get_image_with_text,
+                                text,
+                                img_rgb,
+                                splash=splash,
+                                bg_blur=frame * bg_blur_step,
+                                shadow_blur=frame * shadow_blur_step,
+                                stroke_color=stroke_color,
+                                bounce=bounce,
+                                bounce_k=frame_k[frame]): frame
+                    for frame in frameblock
+                }
                 for future in concurrent.futures.as_completed(future_to_image):
-                    images[future_to_image[future]] = (future.result())
-                    sys.stdout.flush()
-        print(f'{images=}')
-        sys.stdout.flush()
-        # render video
-        # TODO: move out into static method, args, video mode switch
-        video = cv2.VideoWriter(tmp_video_name, cv2.VideoWriter_fourcc(*'mp4v'), framerate,
-                                (self.SQUARE_MAX_WIDTH, self.SQUARE_MAX_HEIGHT))
-        for _ in range(repeats):
-            for image in reversed(images):
-                image = cv2.cvtColor(numpy.array(image), cv2.COLOR_RGB2BGR)
-                video.write(image)
-            for image in images:
-                image = cv2.cvtColor(numpy.array(image), cv2.COLOR_RGB2BGR)
-                video.write(image)
-        # write video
-        video.release()
-        # add audio into video (ffmpeg coz cv2 has no audio concat)
-        tmp_video_name = audio.add_mp3_to_video(videofile_random_name,
-                                               audiofile,
-                                               self.VIDEO_PATH,
-                                               self.AUDIO_PATH)
+                    images[future_to_image[future]] = future.result()
+                sys.stdout.flush()
+
+        # Encode one bounce cycle (reverse frames + forward frames), video only.
+        video_in = ffmpeg.input(
+            'pipe:',
+            format='rawvideo',
+            pix_fmt='rgb24',
+            s=f'{self.SQUARE_MAX_WIDTH}x{self.SQUARE_MAX_HEIGHT}',
+            r=framerate
+        )
+        process = (
+            ffmpeg
+            .output(
+                video_in,
+                cycle_video_name,
+                vcodec='libx264',
+                pix_fmt='yuv420p',
+                preset='superfast',
+                crf=33,
+                threads=workers,
+                an=None
+            )
+            .overwrite_output()
+            .run_async(pipe_stdin=True)
+        )
+        write_error = None
+        try:
+            print('FFmpeg cycle video write ...')
+            for img in reversed(images):
+                process.stdin.write(self._frame_bytes(img))
+            for img in images:
+                process.stdin.write(self._frame_bytes(img))
+            sys.stdout.flush()
+        except (BrokenPipeError, OSError) as exc:
+            write_error = exc
+        finally:
+            try:
+                process.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+            returncode = process.wait()
+        if returncode != 0 or write_error is not None:
+            try:
+                os.remove(cycle_video_name)
+            except OSError:
+                pass
+            raise RuntimeError(f'ffmpeg failed to encode cycle video: {cycle_video_name}') from write_error
+
+        # Loop the encoded cycle and mux the audio. -c:v copy makes the loop a
+        # remux instead of a full re-encode of every repeated frame.
+        duration = repeats * 2 * frames_num / framerate
+        try:
+            (
+                ffmpeg
+                .output(
+                    ffmpeg.input(cycle_video_name, stream_loop=repeats - 1),
+                    ffmpeg.input(self.AUDIO_PATH+audiofile, stream_loop=-1).audio,
+                    tmp_video_name,
+                    vcodec='copy',
+                    acodec='aac',
+                    t=duration,
+                    movflags='+faststart'
+                )
+                .overwrite_output()
+                .run()
+            )
+        except Exception:
+            try:
+                os.remove(tmp_video_name)
+            except OSError:
+                pass
+            raise
+        finally:
+            try:
+                os.remove(cycle_video_name)
+            except OSError:
+                pass
+
         # info log
         # TODO: print thread/user info
         print(f'Video rendered: {tmp_video_name}')
