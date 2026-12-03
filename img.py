@@ -46,6 +46,11 @@ class Img():
     TEXT_STROKE_WIDTH = 2
     MAIN_BLUR = 16
     INSTA_BLUR = 1
+    # Reuse 50% of video requests from the result cache in VIDEO_PATH.
+    VIDEO_CACHE_CHANCE = 0.5
+    VIDEO_CACHE_MIN_BYTES = 1024
+    # Telegram Bot API accepts videos up to 50 MB.
+    VIDEO_CACHE_MAX_BYTES = 50 * 1024 * 1024
 
     def __init__(self, VIDEO_PATH, AUDIO_PATH, *args):
         self.VIDEO_PATH = VIDEO_PATH
@@ -121,6 +126,22 @@ class Img():
         if hasattr(img, 'convert'):
             img = img.convert('RGB')
         return numpy.asarray(img, dtype=numpy.uint8).tobytes()
+
+    def _get_cached_video(self):
+        '''
+        Pick a random finished video from VIDEO_PATH (the result cache).
+        Partial encodes and leftover cycle files are ignored.
+        '''
+        try:
+            candidates = [
+                path for path in glob.glob(self.VIDEO_PATH + '*.mp4')
+                if self.VIDEO_CACHE_MIN_BYTES < os.path.getsize(path) < self.VIDEO_CACHE_MAX_BYTES
+                and not os.path.basename(path).startswith('cycle_')
+                and '.part.' not in os.path.basename(path)
+            ]
+        except OSError:
+            return None
+        return random.choice(candidates) if candidates else None
 
     async def _get_random_image(self):
         '''
@@ -390,10 +411,19 @@ class Img():
                                          framerate=25, repeats=1, blur_max = 30,
                                          rainbow=False, flashing=False, audiofile='',
                                          bounce=False,
-                                         bounce_k=1.0,THREADNUM=2):
+                                         bounce_k=1.0,THREADNUM=2,use_cache=True):
         '''
         :returns: video file -- random background with text and audio
         '''
+        # 50/50 cache policy: serve a random finished video from VIDEO_PATH
+        # instead of rendering a new one. Custom text (str) is always rendered
+        # so the requested caption is never replaced by an unrelated video.
+        if (use_cache and isinstance(text, (bytes, bytearray))
+                and random.random() < self.VIDEO_CACHE_CHANCE):
+            cached_video = self._get_cached_video()
+            if cached_video:
+                print(f'Video cache hit: {cached_video}')
+                return open(cached_video, 'rb')
         # one frame delta for each frame to reach full blur at the end of the range
         # TODO: zero blur
         if frames_num < 1:
@@ -411,6 +441,7 @@ class Img():
         videofile_random_name = videofile_random_name.hexdigest()+f"{time.time()}.mp4"
         # full tmp file path
         tmp_video_name = self.VIDEO_PATH+'ffmpeg_'+videofile_random_name
+        partial_video_name = tmp_video_name+'.part.mp4'
         cycle_video_name = self.VIDEO_PATH+'cycle_'+videofile_random_name
         images = [None] * frames_num
         workers = max(1, min(int(THREADNUM or 1), frames_num))
@@ -500,7 +531,7 @@ class Img():
                 .output(
                     ffmpeg.input(cycle_video_name, stream_loop=repeats - 1),
                     ffmpeg.input(self.AUDIO_PATH+audiofile, stream_loop=-1).audio,
-                    tmp_video_name,
+                    partial_video_name,
                     vcodec='copy',
                     acodec='aac',
                     t=duration,
@@ -510,16 +541,21 @@ class Img():
                 .run()
             )
         except Exception:
-            try:
-                os.remove(tmp_video_name)
-            except OSError:
-                pass
+            for path in (partial_video_name, tmp_video_name):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
             raise
         finally:
             try:
                 os.remove(cycle_video_name)
             except OSError:
                 pass
+
+        # Publish atomically so another request never picks a partial file
+        # from the cache.
+        os.replace(partial_video_name, tmp_video_name)
 
         # info log
         # TODO: print thread/user info
