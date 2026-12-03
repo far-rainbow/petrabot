@@ -1,22 +1,13 @@
-version: "3.9"
 services:
   petrobot:
     image: kamenka/petrobot:latest
-    deploy:
-      mode: replicated
-      replicas: 1
-      resources:
-        limits:
-          memory: 4096M
-          cpus: '8.0'
-        reservations:
-          cpus: '2.0'
-          memory: 512M
-      placement:
-        constraints:
-          - "node.hostname==blender.kamenka.su"
-      restart_policy:
-        condition: on-failure
+    restart: unless-stopped
+    init: true
+    cpus: "8.0"
+    mem_limit: 4096m
+    mem_reservation: 512m
+    env_file:
+      - .env
     build:
       context: .
       dockerfile: Dockerfile
@@ -27,3 +18,10 @@ services:
     environment:
       - PETROBOT_IMAGE_ID
       - PYTHONUNBUFFERED=1
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,12 +1,16 @@
-FROM python:3.11-slim-bullseye
-COPY pip_upgrade_all.py requirements.txt ./
-RUN apt update && apt upgrade -y && \
-    apt install ffmpeg -y && \
-    apt install fortune -y && \
-    apt install fortunes-ru -y && \
-    apt install fortunes-bofh-excuses -y && \
-    pip3 install --upgrade pip setuptools && \
-    pip3 install -r requirements.txt && \
-    #python pip_upgrade_all.py && \
-    rm -rf /root/.cache /var/cache /var/lib
+FROM python:3.12-slim-trixie
 
+COPY requirements.txt .
+
+# Keep this layer minimal: install runtime deps only, no recommends, no
+# apt package lists or pip caches left behind.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ffmpeg \
+        fortune \
+        fortunes-ru \
+        fortunes-bofh-excuses; \
+    pip3 install --no-cache-dir --upgrade pip setuptools; \
+    pip3 install --no-cache-dir -r requirements.txt; \
+    rm -rf /root/.cache /var/lib/apt/lists/*
