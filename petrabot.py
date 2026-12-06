@@ -60,11 +60,23 @@ def finder(uid, cmd=''):
 
 
 async def get_face():
-    ''' html response getter '''
-    headers = {'User-Agent': 'Mozilla/5.0 (compatible; YandexMetrika/2.0; \
-                +http://yandex.com/bots yabs01)'}
-    async with httpx.AsyncClient(http2=True, headers=headers, timeout=10.0) as sess:
-        result = await sess.get(url='https://thispersondoesnotexist.com/image')
+    ''' fetch a randomly generated face image '''
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                      '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        'Referer': 'https://thispersondoesnotexist.com/',
+    }
+    async with httpx.AsyncClient(http2=True, headers=headers, timeout=15.0,
+                                 follow_redirects=True) as sess:
+        result = await sess.get(
+            url='https://thispersondoesnotexist.com/random-person.jpeg')
+        result.raise_for_status()
+        content_type = result.headers.get('content-type', '')
+        if not content_type.startswith('image/'):
+            raise ValueError(f'unexpected content type: {content_type!r}')
+        if not result.content:
+            raise ValueError('empty image response')
         return result.content
 
 
@@ -108,7 +120,16 @@ async def send_welcome(message):
         elif cmd == '/stop':
             await BOT.reply_to(message, 'Z-z-z-z...')
         elif cmd == '/face':
-            await BOT.send_photo(message.chat.id, await get_face())
+            try:
+                face = await get_face()
+            except Exception:
+                logger.exception(
+                    'Face fetch failed: user_id=%s username=%r chat_id=%s',
+                    message.from_user.id, message.from_user.username,
+                    message.chat.id)
+                await BOT.reply_to(message, '⚠️ Face generation failed, please try again.')
+            else:
+                await BOT.send_photo(message.chat.id, face)
         elif cmd == '/talk':
             answer = finder(message.from_user.username)
             await BOT.reply_to(message, answer.decode('utf-8', 'ignore'))
