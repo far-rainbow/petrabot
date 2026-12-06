@@ -6,6 +6,8 @@ import time
 import asyncio
 import inspect
 import hashlib
+import logging
+import threading
 import glob
 import random
 import textwrap
@@ -14,6 +16,9 @@ import numpy
 import ffmpeg
 import audio
 import concurrent.futures
+
+logger = logging.getLogger(__name__)
+
 
 class Img():
     '''
@@ -430,6 +435,11 @@ class Img():
                                   Rendering reports 20/40/60/80; the caller
                                   sends 0 before and 100 after the upload.
         '''
+        logger.debug(
+            'Video request: text=%r frames=%s fps=%s repeats=%s blur_max=%s '
+            'bounce=%s bounce_k=%s use_cache=%s',
+            text, frames_num, framerate, repeats, blur_max, bounce, bounce_k,
+            use_cache)
         # 50/50 cache policy: serve a random finished video from VIDEO_PATH
         # instead of rendering a new one. Custom text (str) is always rendered
         # so the requested caption is never replaced by an unrelated video.
@@ -437,7 +447,7 @@ class Img():
                 and random.random() < self.VIDEO_CACHE_CHANCE):
             cached_video = self._get_cached_video()
             if cached_video:
-                print(f'Video cache hit: {cached_video}')
+                logger.info('Video cache hit: %s', cached_video)
                 return open(cached_video, 'rb')
         # one frame delta for each frame to reach full blur at the end of the range
         # TODO: zero blur
@@ -488,7 +498,12 @@ class Img():
                     for frame in frameblock
                 }
                 for future in concurrent.futures.as_completed(future_to_image):
-                    images[future_to_image[future]] = future.result()
+                    frame = future_to_image[future]
+                    try:
+                        images[frame] = future.result()
+                    except Exception:
+                        logger.exception('Video frame %s render failed', frame)
+                        raise
                 sys.stdout.flush()
 
         await self._notify_progress(progress_callback, 20)
@@ -511,11 +526,23 @@ class Img():
                 preset='fast',
                 crf=35,
                 threads=workers,
-                an=None
+                an=None,
+                loglevel='error'
             )
             .overwrite_output()
-            .run_async(pipe_stdin=True)
+            .run_async(pipe_stdin=True, pipe_stderr=True)
         )
+
+        stderr_parts = []
+
+        def _drain_stderr():
+            try:
+                stderr_parts.append(process.stderr.read())
+            except (OSError, ValueError):
+                pass
+
+        stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        stderr_thread.start()
         write_error = None
         try:
             print('FFmpeg cycle video write ...')
@@ -532,12 +559,23 @@ class Img():
             except (BrokenPipeError, OSError):
                 pass
             returncode = process.wait()
+            stderr_thread.join(timeout=5)
+        stderr_text = b''.join(stderr_parts).decode('utf-8', 'replace').strip()
         if returncode != 0 or write_error is not None:
+            logger.error(
+                'ffmpeg cycle encode failed (rc=%s, write_error=%r)\n'
+                'command: %s\nstderr:\n%s',
+                returncode, write_error, getattr(process, 'args', None),
+                stderr_text or '<empty>')
             try:
                 os.remove(cycle_video_name)
             except OSError:
                 pass
-            raise RuntimeError(f'ffmpeg failed to encode cycle video: {cycle_video_name}') from write_error
+            raise RuntimeError(
+                f'ffmpeg failed to encode cycle video (rc={returncode}): '
+                f'{stderr_text[-2000:]}') from write_error
+        if stderr_text:
+            logger.warning('ffmpeg cycle encode stderr:\n%s', stderr_text)
 
         await self._notify_progress(progress_callback, 40)
 
@@ -554,12 +592,22 @@ class Img():
                     vcodec='copy',
                     acodec='aac',
                     t=duration,
-                    movflags='+faststart'
+                    movflags='+faststart',
+                    loglevel='error'
                 )
                 .overwrite_output()
-                .run()
+                .run(capture_stderr=True)
             )
-        except Exception:
+        except Exception as exc:
+            stderr = getattr(exc, 'stderr', None)
+            stderr_text = (stderr.decode('utf-8', 'replace')
+                           if isinstance(stderr, (bytes, bytearray)) else '')
+            logger.exception('Video mux failed')
+            if stderr_text:
+                logger.error('ffmpeg mux stderr:\n%s', stderr_text)
+            cmd = getattr(exc, 'cmd', None)
+            if cmd:
+                logger.error('ffmpeg mux command: %s', cmd)
             for path in (partial_video_name, tmp_video_name):
                 try:
                     os.remove(path)

@@ -4,6 +4,7 @@ import sys
 import time
 import subprocess
 import asyncio
+import logging
 import telebot
 from telebot.async_telebot import AsyncTeleBot
 import httpx
@@ -14,6 +15,11 @@ from img import Img
 import db
 
 from messages import START_MESSAGE,HELP_MESSAGE
+
+logging.basicConfig(
+    level=os.getenv('LOG_LEVEL', 'INFO').upper(),
+    format='%(asctime)s %(levelname)s [%(name)s] %(message)s')
+logger = logging.getLogger(__name__)
 
 # debug info
 print(f'Bot start: v.{time.time()}\n')
@@ -141,6 +147,7 @@ async def send_welcome(message):
             # bytes file
             video = None
             success = False
+            stage = 'generation'
             try:
                 video = await images.get_random_video_with_text(
                     answer,
@@ -155,11 +162,20 @@ async def send_welcome(message):
                     bounce_k=1.025,
                     THREADNUM=THREADNUM,
                     progress_callback=update_progress)
+                stage = 'upload'
                 await BOT.send_video(message.chat.id, video)
                 await update_progress(100)
                 success = True
-            except Exception as exc:
-                print(f'Video generation failed: {exc}')
+            except Exception:
+                answer_for_log = (answer.decode('utf-8', 'ignore')
+                                  if isinstance(answer, (bytes, bytearray))
+                                  else answer)
+                logger.exception(
+                    'Video %s failed: user_id=%s username=%r chat_id=%s '
+                    'cmd=%s arg=%r custom_text=%r answer=%r audio=%r',
+                    stage, message.from_user.id, message.from_user.username,
+                    message.chat.id, cmd, arg, custom_text, answer_for_log,
+                    AUDIO_FILE)
                 await BOT.reply_to(message, '⚠️ Video generation failed, please try again.')
                 return
             finally:
