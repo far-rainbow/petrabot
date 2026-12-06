@@ -4,6 +4,7 @@ import os
 import sys
 import time
 import asyncio
+import inspect
 import hashlib
 import glob
 import random
@@ -46,6 +47,7 @@ class Img():
     TEXT_STROKE_WIDTH = 2
     MAIN_BLUR = 16
     INSTA_BLUR = 1
+
     # Reuse 50% of video requests from the result cache in VIDEO_PATH.
     VIDEO_CACHE_CHANCE = 0.5
     VIDEO_CACHE_MIN_BYTES = 1024
@@ -126,6 +128,15 @@ class Img():
         if hasattr(img, 'convert'):
             img = img.convert('RGB')
         return numpy.asarray(img, dtype=numpy.uint8).tobytes()
+
+    @staticmethod
+    async def _notify_progress(callback, percent):
+        ''' call an optional sync or async progress callback '''
+        if callback is None:
+            return
+        result = callback(percent)
+        if inspect.isawaitable(result):
+            await result
 
     def _get_cached_video(self):
         '''
@@ -411,9 +422,13 @@ class Img():
                                          framerate=25, repeats=1, blur_max = 30,
                                          rainbow=False, flashing=False, audiofile='',
                                          bounce=False,
-                                         bounce_k=1.0,THREADNUM=2,use_cache=True):
+                                         bounce_k=1.0,THREADNUM=2,use_cache=True,
+                                         progress_callback=None):
         '''
         :returns: video file -- random background with text and audio
+        :param progress_callback: optional sync/async callable(percent).
+                                  Rendering reports 20/40/60/80; the caller
+                                  sends 0 before and 100 after the upload.
         '''
         # 50/50 cache policy: serve a random finished video from VIDEO_PATH
         # instead of rendering a new one. Custom text (str) is always rendered
@@ -476,6 +491,8 @@ class Img():
                     images[future_to_image[future]] = future.result()
                 sys.stdout.flush()
 
+        await self._notify_progress(progress_callback, 20)
+
         # Encode one bounce cycle (reverse frames + forward frames), video only.
         video_in = ffmpeg.input(
             'pipe:',
@@ -491,8 +508,8 @@ class Img():
                 cycle_video_name,
                 vcodec='libx264',
                 pix_fmt='yuv420p',
-                preset='superfast',
-                crf=33,
+                preset='fast',
+                crf=35,
                 threads=workers,
                 an=None
             )
@@ -521,6 +538,8 @@ class Img():
             except OSError:
                 pass
             raise RuntimeError(f'ffmpeg failed to encode cycle video: {cycle_video_name}') from write_error
+
+        await self._notify_progress(progress_callback, 40)
 
         # Loop the encoded cycle and mux the audio. -c:v copy makes the loop a
         # remux instead of a full re-encode of every repeated frame.
@@ -553,9 +572,13 @@ class Img():
             except OSError:
                 pass
 
+        await self._notify_progress(progress_callback, 60)
+
         # Publish atomically so another request never picks a partial file
         # from the cache.
         os.replace(partial_video_name, tmp_video_name)
+
+        await self._notify_progress(progress_callback, 80)
 
         # info log
         # TODO: print thread/user info

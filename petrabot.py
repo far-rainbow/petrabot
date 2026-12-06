@@ -7,10 +7,13 @@ import asyncio
 import telebot
 from telebot.async_telebot import AsyncTeleBot
 import httpx
-
 from dotenv import load_dotenv
+import psutil
+
 from img import Img
 import db
+
+from messages import START_MESSAGE,HELP_MESSAGE
 
 # debug info
 print(f'Bot start: v.{time.time()}\n')
@@ -28,20 +31,8 @@ VIDEO_PATH = ROOT_DIR + '/frames/'
 API_TOKEN = os.environ['API_TOKEN']
 #GRP_TOKEN = os.environ['GRP_TOKEN']
 PROXYNUM = 32
-THREADNUM = 4
+THREADNUM = psutil.cpu_count(logical = True)
 WIN32 = bool(sys.platform == 'win32')
-
-START_MESSAGE = '''
-Hi there, I am Kamenka SU Bot.
-I am here to enjoy you with some stuff.
-Tap /help to get more info.'''
-
-HELP_MESSAGE = '''
-Commands:
-/face -- get fake face
-/talk -- get random cookie text
-Or just chat with BOT to get some fun...
-'''
 
 BOT = AsyncTeleBot(API_TOKEN)
 SESSION = db.get_session('sqlite:///db/petrabot.db')
@@ -80,6 +71,13 @@ async def get_stats():
         stats += f'{name[0]}\n'
     stats += f'VERSION: {VERSION}'
     return stats
+
+def progress_text(percent):
+    ''' render a 5-cell progress bar for 0/20/40/60/80/100% '''
+    percent = int(percent)
+    filled = max(0, min(5, percent // 20))
+    return f'🎬 Video rendering: {percent}% ' + '█' * filled + '░' * (5 - filled)
+
 
 @BOT.message_handler(commands=['help', 'start', 'stop', 'face', 'talk', 'stats', 'insta', 'instavideo'])
 async def send_welcome(message):
@@ -129,20 +127,50 @@ async def send_welcome(message):
                     answer = finder(message.from_user.username, arg)
                 else:
                     answer = arg
+            status = await BOT.reply_to(message, progress_text(0))
+
+            async def update_progress(percent):
+                try:
+                    await BOT.edit_message_text(
+                        progress_text(percent),
+                        chat_id=status.chat.id,
+                        message_id=status.message_id)
+                except Exception as exc:
+                    print(f'Progress update failed: {exc}')
+
             # bytes file
-            video = await images.get_random_video_with_text(answer,
-                                                      frames_num=30,
-                                                      framerate=25,
-                                                      repeats=30,
-                                                      blur_max=30,
-                                                      rainbow=False,
-                                                      flashing=True,
-                                                      audiofile=AUDIO_FILE,
-                                                      bounce=True,
-                                                      bounce_k=1.025,
-                                                      THREADNUM=THREADNUM)
-            await BOT.send_video(message.chat.id, video)
-            video.close()
+            video = None
+            success = False
+            try:
+                video = await images.get_random_video_with_text(
+                    answer,
+                    frames_num=30,
+                    framerate=25,
+                    repeats=30,
+                    blur_max=30,
+                    rainbow=False,
+                    flashing=True,
+                    audiofile=AUDIO_FILE,
+                    bounce=True,
+                    bounce_k=1.025,
+                    THREADNUM=THREADNUM,
+                    progress_callback=update_progress)
+                await BOT.send_video(message.chat.id, video)
+                await update_progress(100)
+                success = True
+            except Exception as exc:
+                print(f'Video generation failed: {exc}')
+                await BOT.reply_to(message, '⚠️ Video generation failed, please try again.')
+                return
+            finally:
+                if video is not None:
+                    video.close()
+                # Keep the finished 100% status on success; remove it on error.
+                if not success:
+                    try:
+                        await BOT.delete_message(status.chat.id, status.message_id)
+                    except Exception as exc:
+                        print(f'Status message cleanup failed: {exc}')
         db.push_to_db(SESSION, message, answer)
         sys.stdout.flush()
 
