@@ -7,7 +7,13 @@ import asyncio
 import logging
 import telebot
 from telebot.async_telebot import AsyncTeleBot
-from telebot.types import BotCommand
+from telebot.types import (
+    BotCommand,
+    BotCommandScopeDefault,
+    BotCommandScopeAllPrivateChats,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeAllChatAdministrators,
+)
 import httpx
 from dotenv import load_dotenv
 import psutil
@@ -237,13 +243,25 @@ BOT_COMMANDS = [
     BotCommand('stop', 'Stop the bot'),
 ]
 
+# Scoped command lists override the default list in real chats, so every
+# scope must be updated too (older deployments left stale scoped lists).
+BOT_COMMAND_SCOPES = [
+    BotCommandScopeDefault(),
+    BotCommandScopeAllPrivateChats(),
+    BotCommandScopeAllGroupChats(),
+    BotCommandScopeAllChatAdministrators(),
+]
+
 
 async def main():
     ''' register bot menu commands and start polling '''
-    try:
-        await BOT.set_my_commands(BOT_COMMANDS)
-    except Exception:
-        logger.exception('Failed to set bot commands menu')
+    for scope in BOT_COMMAND_SCOPES:
+        try:
+            await BOT.set_my_commands(BOT_COMMANDS, scope=scope)
+        except Exception:
+            logger.exception(
+                'Failed to set bot commands menu for %s',
+                type(scope).__name__)
     await BOT.polling()
 
 
