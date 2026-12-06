@@ -7,6 +7,7 @@ import asyncio
 import logging
 import telebot
 from telebot.async_telebot import AsyncTeleBot
+from telebot.types import BotCommand
 import httpx
 from dotenv import load_dotenv
 import psutil
@@ -224,4 +225,26 @@ async def listener(messages):
     for msg in messages:
         print(str(msg))
 BOT.set_update_listener(listener)
-asyncio.run(BOT.polling())
+
+BOT_COMMANDS = [
+    BotCommand('start', 'Start the bot'),
+    BotCommand('help', 'Show help'),
+    BotCommand('face', 'Get a fake face'),
+    BotCommand('talk', 'Get a random fortune'),
+    BotCommand('insta', 'Generate an image with text'),
+    BotCommand('instavideo', 'Generate a video with text'),
+    BotCommand('stats', 'Show bot stats'),
+    BotCommand('stop', 'Stop the bot'),
+]
+
+
+async def main():
+    ''' register bot menu commands and start polling '''
+    try:
+        await BOT.set_my_commands(BOT_COMMANDS)
+    except Exception:
+        logger.exception('Failed to set bot commands menu')
+    await BOT.polling()
+
+
+asyncio.run(main())
