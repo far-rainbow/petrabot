@@ -94,6 +94,13 @@ class Img():
         for _ in pic_pathes:
             ratio = 1
             img = Image.open(_)
+            # Image.open() is lazy: without an explicit load the JPEG/WebP
+            # decoder runs on first use. Several frame threads then race on
+            # the shared file handle and one of them hits
+            # "AttributeError: 'NoneType' object has no attribute 'read'"
+            # once another thread closes it. Decode once, here, in the main
+            # thread; images that get resized are loaded anyway.
+            img.load()
             filename = img.filename
             print(f'{img.filename} {img.size} {img.format} loaded...')
             # explicit is better than implicit
@@ -459,8 +466,12 @@ class Img():
             raise ValueError('repeats must be >= 1')
         bg_blur_step = blur_max / (2 * frames_num) if blur_max else 0
         shadow_blur_step = blur_max / frames_num if blur_max else 0
-        # get random background
+        # get random background; use a private copy because the frame
+        # threads share it and the cached object is reused across requests
         img_rgb = await self._get_random_image()
+        bank_name = img_rgb.bankname
+        img_rgb = img_rgb.copy()
+        img_rgb.bankname = bank_name
         # tmp file name
         videofile_random_name = hashlib.md5(str(random.randrange(100000000,999999999)).encode('utf-8'))
         videofile_random_name = videofile_random_name.hexdigest()+f"{time.time()}.mp4"
