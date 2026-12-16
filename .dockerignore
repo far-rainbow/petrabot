@@ -1,4 +1,13 @@
-**/.git
+*
+!requirements.txt
+!audio/
+!fonts/
+!img/
+!tih/
+!petrabot.py
+!img.py
+!db.py
+!audio.py
+!messages.py
+!finder.sh
 **/__pycache__
-videos
-frames

@@ -5,9 +5,8 @@ certifi
 httpx[http2]
 requests
 SQLAlchemy
-proxyscrape
 python-dotenv
-Pillow==9.5.0
+Pillow==12.0.0
 numpy
-opencv-python-headless
 ffmpeg-python
+psutil
