@@ -1,7 +1,8 @@
 """Offline /instavideo benchmark. Run from the project directory:
 
+make build IMAGE=kamenka/petrobot:video-perf
 docker run --rm -i --network none --cpus 8 --memory 4096m \
-    kamenka/petrobot:optimized python3 - < benchmark_video.py
+    kamenka/petrobot:video-perf python3 - < benchmark_video.py
 """
 import asyncio
 import contextlib
@@ -50,7 +51,7 @@ async def benchmark(folder):
     bot._frame_bytes = frame_bytes
     counts = list(dict.fromkeys([default, 8, 6, 4]))
     results = {n: [] for n in counts}
-    print('workers prep_ms frames_ms pipe_encode_ms rgb_inside_ms mux_ms total_ms MB', file=sys.stderr)
+    print('workers prep_ms frames_ms pipe_encode_ms rgb_ms_subset mux_ms total_ms MB', file=sys.stderr)
     for i in range(4):
         for n in counts[i:] + counts[:i]:
             times = {'rgb': 0}

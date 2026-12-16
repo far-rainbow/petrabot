@@ -7,6 +7,7 @@ import asyncio
 import inspect
 import hashlib
 import logging
+import math
 import threading
 import glob
 import random
@@ -136,10 +137,9 @@ class Img():
 
     @staticmethod
     def _frame_bytes(img):
-        ''' convert an Image (or numpy array) into raw RGB bytes for ffmpeg '''
-        if hasattr(img, 'convert'):
+        if img.mode != 'RGB':
             img = img.convert('RGB')
-        return numpy.asarray(img, dtype=numpy.uint8).tobytes()
+        return img.tobytes()
 
     @staticmethod
     async def _notify_progress(callback, percent):
@@ -186,35 +186,9 @@ class Img():
                 break
         return img
     
-    def get_image_with_text(self,
-                                  text,
-                                  img_rgb,
-                                  splash=True,
-                                  bg_blur=None,
-                                  shadow_blur=TEXT_SHADOW_BLUR,
-                                  stroke_color=TEXT_STROKE_COLOR,
-                                  bounce=False,
-                                  bounce_k=1.0):
-        '''
-        render one frame with predef background
-        :param text: str to render
-        :param img_rgb Image background
-        :param splash: True=on,False=off
-        :param shadow_blur: shadow blur strength
-        :param stroke_color: stroke color (R, G, B) or ImageColor.colormap key
-        :returns: Image object
-        '''
-        if img_rgb.bankname == 'main':
-            imgbankname = 'main'
-            if bg_blur is None:
-                bg_blur = self.MAIN_BLUR
-            img_rgb = img_rgb.filter(ImageFilter.GaussianBlur(bg_blur))
-        else:
-            imgbankname = 'test'
-            if bg_blur is None:
-                bg_blur = self.INSTA_BLUR
-            img_rgb = img_rgb.filter(ImageFilter.GaussianBlur(bg_blur))
-            
+    def _video_layers(self, text, imgbankname, splash, stroke_color):
+        """Draw the caption, shadow mask and watermark once per style."""
+        watermark = text_splash_shadow = None
         text_rgb = Image.new(mode='RGBA', size=(self.SQUARE_MAX_WIDTH, self.SQUARE_MAX_HEIGHT),
                              color=self.TEXT_COLOR_FULL_TRANSPARENT)
         text_shadow = Image.new(mode='RGBA', size=(self.SQUARE_MAX_WIDTH, self.SQUARE_MAX_HEIGHT),
@@ -241,12 +215,11 @@ class Img():
                 font=self.font_splash)
             # shadow_blur shadow layer
             text_splash_shadow = text_splash_shadow.filter(ImageFilter.GaussianBlur(self.TEXT_SHADOW_BLUR))
-            # paste shadow layer
-            img_rgb.paste(text_splash_shadow, (0, 0), text_splash_shadow)
-            # paste rgb layer
-            img_rgb.paste(text_rgb, (0, 0), text_rgb)      
-        # split text
-        text_utf8 = text.decode('utf-8').split('--', maxsplit=1)
+            # Keep the fixed watermark and the copy in the bouncing layer.
+            watermark = text_rgb.copy()
+        if isinstance(text, (bytes, bytearray)):
+            text = text.decode('utf-8')
+        text_utf8 = text.split('--', maxsplit=1)
         if len(text_utf8) > 1:
             text = text_utf8[0]+('\n--'+text_utf8[1])
         else:
@@ -275,10 +248,17 @@ class Img():
                           stroke_fill=stroke_color)
             # carriage return
             v_position += font_height
-        # shadow_blur shadow layer
-        text_shadow = text_shadow.filter(ImageFilter.GaussianBlur(shadow_blur))
-        # centring the layers via text height
         h_center = (self.SQUARE_MAX_HEIGHT - self.TEXT_START_V_POS - v_position)//2
+        return text_rgb, text_shadow, h_center, watermark, text_splash_shadow
+
+    def _video_frame(self, layers, background, bg_blur, shadow_blur, bounce, bounce_k):
+        text_rgb, text_shadow, h_center, watermark, splash_shadow = layers
+        img_rgb = background.filter(ImageFilter.GaussianBlur(bg_blur)) if bg_blur else background.copy()
+        if watermark is not None:
+            img_rgb.paste(splash_shadow, (0, 0), splash_shadow)
+            img_rgb.paste(watermark, (0, 0), watermark)
+        if shadow_blur:
+            text_shadow = text_shadow.filter(ImageFilter.GaussianBlur(shadow_blur))
         # paste shadow layer
         img_rgb.paste(text_shadow, (0, h_center),
                       text_shadow)
@@ -466,12 +446,13 @@ class Img():
             raise ValueError('repeats must be >= 1')
         bg_blur_step = blur_max / (2 * frames_num) if blur_max else 0
         shadow_blur_step = blur_max / frames_num if blur_max else 0
-        # get random background; use a private copy because the frame
-        # threads share it and the cached object is reused across requests
         img_rgb = await self._get_random_image()
         bank_name = img_rgb.bankname
-        img_rgb = img_rgb.copy()
-        img_rgb.bankname = bank_name
+        # Keep a border for Pillow's three box-blur passes before the final
+        # top-left crop. This avoids blurring the rest of a wide background.
+        padding = 3 * math.ceil(abs(bg_blur_step) * (frames_num - 1) + 1)
+        img_rgb = img_rgb.crop((0, 0, min(img_rgb.width, self.SQUARE_MAX_WIDTH + padding),
+                              min(img_rgb.height, self.SQUARE_MAX_HEIGHT + padding)))
         # tmp file name
         videofile_random_name = hashlib.md5(str(random.randrange(100000000,999999999)).encode('utf-8'))
         videofile_random_name = videofile_random_name.hexdigest()+f"{time.time()}.mp4"
@@ -485,6 +466,7 @@ class Img():
         # Render each frame only once. The bounce cycle (reverse + forward) is
         # encoded once below and then looped by ffmpeg: for the default
         # repeats=30 this avoids piping ~1800 raw frames and re-encoding them.
+        layers = None
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             for frameblock in self.chunklist([*range(frames_num)], workers):
                 # info log
@@ -496,14 +478,14 @@ class Img():
                     stroke_color = random.choice(list(ImageColor.colormap.values()))
                 else:
                     stroke_color = self.TEXT_STROKE_COLOR
+                if layers is None or rainbow:
+                    layers = self._video_layers(text, bank_name, splash, stroke_color)
                 future_to_image = {
-                    pool.submit(self.get_image_with_text,
-                                text,
+                    pool.submit(self._video_frame,
+                                layers,
                                 img_rgb,
-                                splash=splash,
                                 bg_blur=frame * bg_blur_step,
                                 shadow_blur=frame * shadow_blur_step,
-                                stroke_color=stroke_color,
                                 bounce=bounce,
                                 bounce_k=frame_k[frame]): frame
                     for frame in frameblock
@@ -511,7 +493,7 @@ class Img():
                 for future in concurrent.futures.as_completed(future_to_image):
                     frame = future_to_image[future]
                     try:
-                        images[frame] = future.result()
+                        images[frame] = self._frame_bytes(future.result())
                     except Exception:
                         logger.exception('Video frame %s render failed', frame)
                         raise
@@ -558,9 +540,9 @@ class Img():
         try:
             print('FFmpeg cycle video write ...')
             for img in reversed(images):
-                process.stdin.write(self._frame_bytes(img))
+                process.stdin.write(img)
             for img in images:
-                process.stdin.write(self._frame_bytes(img))
+                process.stdin.write(img)
             sys.stdout.flush()
         except (BrokenPipeError, OSError) as exc:
             write_error = exc
@@ -593,15 +575,20 @@ class Img():
         # Loop the encoded cycle and mux the audio. -c:v copy makes the loop a
         # remux instead of a full re-encode of every repeated frame.
         duration = repeats * 2 * frames_num / framerate
+        soundtrack = os.path.join(self.AUDIO_PATH, audiofile)
+        cached_audio = soundtrack + '.72s.m4a'
+        copy_audio = duration == 72 and os.path.isfile(cached_audio)
+        audio_input = (ffmpeg.input(cached_audio) if copy_audio else
+                       ffmpeg.input(soundtrack, stream_loop=-1))
         try:
             (
                 ffmpeg
                 .output(
                     ffmpeg.input(cycle_video_name, stream_loop=repeats - 1),
-                    ffmpeg.input(self.AUDIO_PATH+audiofile, stream_loop=-1).audio,
+                    audio_input.audio,
                     partial_video_name,
                     vcodec='copy',
-                    acodec='aac',
+                    acodec='copy' if copy_audio else 'aac',
                     t=duration,
                     movflags='+faststart',
                     loglevel='error'

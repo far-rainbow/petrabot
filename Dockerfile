@@ -21,6 +21,8 @@ RUN mkdir -p db frames videos tmp
 # local tmp/ directory into the image: secrets stay on the host and are
 # injected at run time (see env_file in docker-compose.yml).
 COPY audio/ ./audio/
+RUN ffmpeg -v error -stream_loop -1 -i audio/Dual_Crew_Shining_and_Desire.flac \
+    -t 72 -c:a aac audio/Dual_Crew_Shining_and_Desire.flac.72s.m4a
 COPY fonts/ ./fonts/
 COPY img/ ./img/
 COPY tih/ ./tih/
